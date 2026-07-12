@@ -1,96 +1,152 @@
+"""Enhanced Executor with agent delegation and expanded actions."""
+
+import logging
 from browser.registry import WEBSITES
 from brain.brain import Brain
 from browser.actions import BrowserActions
 from filesystem.manager import FileSystemManager
+from agents.router import Router
+from config.constants import (
+    TASK_CHAT, TASK_BROWSER, TASK_FILESYSTEM,
+    TASK_TERMINAL, TASK_GIT,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class Executor:
+    """Executes tasks by delegating to specialized agents or modules.
+
+    The executor first tries to route through agents for intelligent
+    handling, then falls back to direct module calls.
+
+    Usage:
+        executor = Executor()
+        result = executor.execute(task)
+    """
 
     def __init__(self):
-
         self.brain = Brain()
         self.browser = BrowserActions()
         self.fs = FileSystemManager()
+        self.router = Router()
 
-    def execute(self, task):
+    def execute(self, task) -> str:
+        """Execute a task and return the result.
 
-        command = task.description.lower()
+        Args:
+            task: Task instance with task_type, action, and description.
 
-        # ================= CHAT =================
+        Returns:
+            Execution result string.
+        """
+        task.mark_running()
 
-        if task.task_type == "chat":
+        try:
+            result = self._dispatch(task)
+            task.mark_completed(result)
+            return result
 
+        except Exception as error:
+            logger.error("Task execution failed: %s", error, exc_info=True)
+            task.mark_failed(str(error))
+            return f"Error: {error}"
+
+    def _dispatch(self, task) -> str:
+        """Dispatch task to the appropriate handler."""
+        t = task.task_type
+
+        if t == TASK_CHAT:
             return self.brain.think(task.description)
 
-        # ================= BROWSER =================
+        if t == TASK_BROWSER:
+            return self.router.route(task.description)
 
-        elif task.task_type == "browser":
+        if t == TASK_FILESYSTEM:
+            return self._execute_filesystem(task)
 
-            if command.startswith("search google"):
+        if t == TASK_TERMINAL:
+            return self._execute_terminal(task)
 
-                query = command.replace("search google", "").strip()
+        if t == TASK_GIT:
+            return self.router.route(task.description)
 
-                self.browser.search_google(query)
+        # Try router as fallback for unrecognized types
+        result = self.router.route(task.description)
+        if result is not None:
+            return result
 
-                return f"Searching Google: {query}"
+        return "Unknown task type."
 
-            if command.startswith("search youtube"):
+    def _execute_filesystem(self, task) -> str:
+        """Handle filesystem tasks with expanded actions."""
+        action = task.action or ""
 
-                query = command.replace("search youtube", "").strip()
+        if action == "create_file":
+            self.fs.create_file(task.target)
+            return f"Created file: {task.target}"
 
-                self.browser.search_youtube(query)
+        if action == "read_file":
+            try:
+                content = self.fs.read_file(task.target)
+                if len(content) > 3000:
+                    content = content[:3000] + "\n... (truncated)"
+                return content
+            except FileNotFoundError:
+                return f"File not found: {task.target}"
 
-                return f"Searching YouTube: {query}"
+        if action == "write_file":
+            self.fs.write_file(task.target, task.description)
+            return f"Written to: {task.target}"
 
-            for name, url in WEBSITES.items():
+        if action == "delete_file":
+            return self.fs.delete(task.target)
 
-                if name in command:
+        if action == "list_files":
+            files = self.fs.list_files()
+            return "\n".join(files) if files else "Workspace is empty."
 
-                    self.browser.open_website(url)
+        if action == "list_folders":
+            folders = self.fs.list_folders()
+            return "\n".join(folders) if folders else "No folders."
 
-                    return f"Opened {name.title()}"
+        if action == "rename_file":
+            self.fs.rename_file(task.source, task.destination)
+            return f"Renamed {task.source} to {task.destination}"
 
-            return "Website not found."
+        if action == "copy_file":
+            self.fs.copy_file(task.source, task.destination)
+            return f"Copied {task.source} to {task.destination}"
 
-        # ================= FILESYSTEM =================
+        if action == "move_file":
+            self.fs.move_file(task.source, task.destination)
+            return f"Moved {task.source} to {task.destination}"
 
-        elif task.task_type == "filesystem":
+        if action == "search":
+            results = self.fs.search("", task.keyword)
+            return "\n".join(results) if results else f"No results for: {task.keyword}"
 
-            if task.action == "create_file":
+        if action == "metadata":
+            return str(self.fs.metadata_info(task.target))
 
-                self.fs.create_file(task.target)
+        if action == "create_folder":
+            self.fs.create_folder(task.target)
+            return f"Created folder: {task.target}"
 
-                return f"Created file: {task.target}"
+        # Fallback to file agent
+        return self.router.route(task.description)
 
-            elif task.action == "read_file":
+    def _execute_terminal(self, task) -> str:
+        """Handle terminal execution tasks."""
+        from terminal.manager import TerminalManager
 
-                return self.fs.read_file(task.target)
+        manager = TerminalManager()
+        command = task.target or task.description
 
-            elif task.action == "list_files":
+        result = manager.run(command)
+        output = result.format_output()
 
-                files = self.fs.list_files()
+        if len(output) > 3000:
+            output = output[:3000] + "\n... (truncated)"
 
-                if not files:
-                    return "Workspace is empty."
-
-                return "\n".join(files)
-
-            elif task.action == "rename_file":
-
-                self.fs.rename_file(
-                    task.source,
-                    task.destination
-                )
-
-                return f"Renamed {task.source} to {task.destination}"
-
-            elif task.action == "search":
-
-                return self.fs.search(
-                    "",
-                    task.keyword
-                )
-
-            return "Unknown filesystem action."
-
-        return "Unknown task."
+        return output
